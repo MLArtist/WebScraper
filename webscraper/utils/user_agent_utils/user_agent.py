@@ -14,8 +14,7 @@ class UserAgent:
         with open(file) as fp:
             data = json.load(fp)
         if not data:
-            print("Empty {} file".format(file))
-            raise
+            raise ValueError("Empty {} file".format(file))
         return data['browsers']
 
     def user_agent(self):
