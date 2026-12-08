@@ -12,16 +12,29 @@ def get_links(text, website_full_url, page_url):
     :param
         text: response.text
         website_full_url: homepage of website which is being scrapped
-        page_url: URL of the page the text came from; relative links are resolved against it
+        page_url: URL of the page the text came from; relative links are resolved against it, or against
+            the page's <base href> if it has one
     """
 
     local_urls = list()
     foreign_urls = list()
 
-    base_url = url_split(page_url)["base_url"]
-    scheme = url_split(page_url)["scheme"]
-
     soup = BeautifulSoup(text, "lxml")
+
+    # as in a browser, the first <base href> of a page, if it is a web address, replaces the page's URL
+    # as the address relative links are resolved against
+    document_url = page_url
+    base_tag = soup.find("base", href=True)
+    if base_tag is not None:
+        try:
+            base_href = urljoin(page_url, base_tag["href"].strip())
+            if urlsplit(base_href).scheme in ("http", "https"):
+                document_url = base_href
+        except ValueError:
+            pass
+
+    base_url = url_split(document_url)["base_url"]
+    scheme = url_split(document_url)["scheme"]
 
     for link in soup.find_all("a"):
         href = link.attrs.get("href")
@@ -55,7 +68,7 @@ def get_links(text, website_full_url, page_url):
             local_urls.append(local_link)
         else:
             # a relative link, including one whose name starts with "http", such as "http-client.html"
-            local_link = urljoin(page_url, anchor)
+            local_link = urljoin(document_url, anchor)
             local_urls.append(local_link)
     return dict(Counter(local_urls))
 
