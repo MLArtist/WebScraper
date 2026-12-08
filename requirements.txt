@@ -1,8 +1,8 @@
 beautifulsoup4==4.12.2
-certifi==2024.7.4
+certifi==2026.10.18
 chardet==5.1.0
 idna==3.7
-lxml==6.1.0
-requests==2.32.0
-soupsieve==2.4.1
+lxml==6.2.1
+requests==2.33.0
+soupsieve==4.0
 urllib3
