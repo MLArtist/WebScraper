@@ -1,52 +1,82 @@
+import posixpath
+import uuid
 from urllib.parse import urlsplit
 
 from utils.media_extensions import media_extensions_list
+
+
+def url_uuid(url):
+    """Return the name-based UUID of a URL, used to name the file its page is saved in."""
+    return str(uuid.uuid3(uuid.NAMESPACE_URL, url))
+
+
+def strip_www(hostname):
+    """Return a hostname without its "www." prefix."""
+    return hostname[4:] if hostname.startswith("www.") else hostname
+
+
+def url_key(url):
+    """Return the form of a URL that identifies its page, so that variants of one URL are crawled once.
+
+    The scheme is left out, so http:// and https:// give one page; the host is lowercased and loses its
+    "www." prefix; an empty path becomes "/"; and the #fragment, which points into the page, is dropped:
+    "http://WWW.Example.com", "https://example.com/" and "https://example.com/#top" all give "example.com/".
+    """
+    parts = urlsplit(url)
+    netloc = strip_www(parts.netloc.lower())
+    return netloc + (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+
+def is_local_url(url, website_full_url):
+    """Return whether a URL belongs to the site's hostname or a subdomain."""
+    try:
+        url_parts = urlsplit(url)
+        website_parts = urlsplit(website_full_url)
+        hostname = url_parts.hostname
+        website_hostname = website_parts.hostname
+    except ValueError:
+        return False
+
+    if url_parts.scheme.lower() not in ("http", "https") or not hostname or not website_hostname:
+        return False
+
+    hostname = strip_www(hostname.lower().rstrip("."))
+    website_hostname = strip_www(website_hostname.lower().rstrip("."))
+
+    return hostname == website_hostname or hostname.endswith("." + website_hostname)
 
 
 def url_split(url):
     """ split the link into useful parts"""
     parts = urlsplit(url)
     scheme = parts.scheme
-    base = '{0.netloc}'.format(parts)
-    strip_base = base.replace('www.', "")
     base_url = "{0.scheme}://{0.netloc}".format(parts)
-    path = url[:url.rfind('/') + 1] if '/' in parts.path else url
     return {
         "scheme": scheme,
-        "base": base,
-        "strip_base": strip_base,
-        "base_url": base_url,
-        "path": path
+        "base_url": base_url
 }
 
 
 def get_filtered_links(local_urls_list, website_full_url):
     """ get the filtered links for a list of local links"""
     filtered_list = []
-    strip_base = url_split(website_full_url)["strip_base"].lower()
+    scheme = url_split(website_full_url)["scheme"]
     for anchor in local_urls_list:
-        #discard media extensions
+        # add the site's scheme to links like "example.com/x" or "www.example.com/x"
+        if not anchor.lower().startswith(("http://", "https://")):
+            anchor = "{}://{}".format(scheme, anchor)
+        # drop the #fragment: it points into a page, so "/guide#install" is the page "/guide"
+        anchor = anchor.split("#", 1)[0]
         i = anchor.lower()
-        if i[i.rfind("."):].strip("/") in media_extensions_list:
-            continue
-        # discard anchor tags
-        if "#" in i:
-            continue
         # discard javascripts tags
         if "javascript:" in i:
             continue
-        if i.startswith("http"):
-            # discard "https://www.google.com/c.org"
-            http_loc = i.find("//")
-            end_finder = i.find("/", http_loc+2) if not i.find("/", http_loc+2) == -1 else len(i)
-            if not strip_base in i[:end_finder]:
-                continue
-        else:
-            i = i.strip("/")
-            # discard "www.google.com/https://www.wikipedia.org"
-            end_finder = i.find("/") if not i.find("/") == -1 else len(i)
-            if not strip_base in i[:end_finder]:
-                continue
+        # discard foreign links
+        if not is_local_url(i, website_full_url):
+            continue
+        # discard media files, by the extension of the path: not of the host ("example.ai") or the query
+        if posixpath.splitext(urlsplit(i).path)[1] in media_extensions_list:
+            continue
         filtered_list.append(anchor)
     return filtered_list
 

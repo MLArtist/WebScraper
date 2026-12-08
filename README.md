@@ -81,7 +81,13 @@ To start scraping, use the following command:
 
 Replace `URL` with the URL of the website you want to scrape.
 
-> If you wish to start the crawling process from a supplied address and clear any previously scraped data, you can use the following command:
+Progress is saved in `data/urls.db`, a SQLite database that records every URL queued, fetched or failed for each website. If the crawl stops (Ctrl+C, a crash or a restart), run the same command with the same `URL` to resume: URLs already fetched are skipped, and the page that was being fetched is fetched again. Pages that failed with a temporary error (no response, a timeout, `429 Too Many Requests` or a `5xx` server error) are also tried again on each run, up to `MAX_FETCH_ATTEMPTS` times in all (set in `config.py`); pages that returned another error, such as `404`, are not.
+
+Addresses that differ only by `http://` or `https://`, by `www.`, by the case of the host name, by a trailing `/` after the host name or by a `#fragment` count as the same page, and as the same website. The addresses a page is reached through by redirects are recorded too, so they are not fetched again.
+
+Only web pages (HTML) are saved and searched for links. Other files, such as PDFs or images linked without a file extension, are recorded but not downloaded.
+
+> If you wish to start the crawling process again from a supplied address, discarding the saved progress for that website, you can use the following command. Pages fetched again replace their earlier copies in `data/`:
 > 
 >   ```bash
 >   cd webscraper
@@ -103,13 +109,18 @@ Replace `URL` with the URL of the website you want to scrape.
 
 #### Output
 
-WebScraper generates output in the form of JSON files, which are stored in the `/data/` directory. Each JSON file contains the raw HTML content of a webpage in the following format:
+WebScraper generates output in the form of JSON files, which are stored in the `/data/` directory. Each JSON file contains the raw HTML content of a webpage, keyed by the page's URL:
 
    ```json
    {
-     "url": "URL of the webpage",
-     "content": "Raw HTML content of the webpage associated with the URL"
+     "https://example.com/page": "Raw HTML content of the webpage associated with the URL"
    }
+   ```
+
+Each saved page is also recorded in `data/urls.db`, where the row of its URL names its file in the `file` column. `file` is empty for URLs whose page was not saved: those not fetched yet, those that failed, files that are not web pages, and URLs that redirected to a page saved already. When a URL redirected, the `final_url` column holds the address it ended at, and its file holds the page at that address. A page reached only through a redirect therefore has no file of its own: look for its address in `final_url`. To list the saved pages:
+
+   ```bash
+   sqlite3 data/urls.db "SELECT url, final_url, file FROM urls WHERE file IS NOT NULL"
    ```
 
 

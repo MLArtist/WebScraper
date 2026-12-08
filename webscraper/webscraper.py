@@ -2,41 +2,57 @@ import argparse
 import json
 import os
 import time
-import uuid
 from random import randint
 
 from utils.extract_links_from_webpage import get_links
-from utils.request_client import ReqestClient
-from utils.url_utils import get_filtered_links
+from utils.request_client import ReqestClient, is_html
+from utils.url_store import UrlStore
+from utils.url_utils import get_filtered_links, is_local_url, url_key, url_uuid
 import config
-from utils.redislite_utils import redis_cleanup, redis_client as redis
 
 request_client = ReqestClient()
 
 
 def write_url_data(url, response_text):
-    if not os.path.exists(config.DATA_DIR):
-        os.mkdir(config.DATA_DIR)
-    file_path = config.DATA_DIR + str(uuid.uuid3(uuid.NAMESPACE_URL, str(url))) + ".json"
-    if not os.path.exists(file_path):
-        with open(file_path, "w") as fp:
-            json.dump({url: response_text}, fp)
+    """Save a page, replacing any earlier copy of it, and return the name of its file in config.DATA_DIR."""
+    os.makedirs(config.DATA_DIR, exist_ok=True)
+    file_name = url_uuid(url) + ".json"
+    file_path = config.DATA_DIR + file_name
+    # write a temporary file and then move it into place, so a crawl stopped mid-write leaves no broken file
+    tmp_path = file_path + ".tmp"
+    with open(tmp_path, "w") as fp:
+        json.dump({url: response_text}, fp)
+    os.replace(tmp_path, file_path)
+    return file_name
 
 
 class Websitescrap:
     def __init__(self, url, start_afresh=False):
         self.url = url
+        self.store = UrlStore()
         if start_afresh:
-            redis.flushdb()
-        redis.sadd("new_urls", url)
+            self.store.clear(url)
+        # pages that failed with a temporary error are tried again, up to config.MAX_FETCH_ATTEMPTS times
+        self.retried = self.store.requeue_failed(url, config.MAX_FETCH_ATTEMPTS)
+        # queues the start URL only if it was not crawled before, so a finished crawl is not repeated
+        self.store.add_pending(url, [url])
 
     def crawl(self, sleep_time_lower=30, sleep_time_upper=121):
-        print("\ncrawling started\n")
+        counts = self.store.counts(self.url)
+        if counts["done"] or counts["skipped"] or counts["failed"]:
+            print("\nresuming crawling: {done} done, {skipped} not web pages, {failed} failed, "
+                  "{pending} pending\n".format(**counts))
+            if self.retried:
+                print("trying again {} pages that failed with a temporary error\n".format(self.retried))
+        else:
+            print("\ncrawling started\n")
         write_count = 0
         write_flag = 1
-        while len(redis.smembers("new_urls")):
-            url = redis.spop("new_urls")
-            redis.sadd("processed_urls", url)
+        while True:
+            # a URL stays pending until its result is recorded, so an interrupted fetch is retried on resume
+            url = self.store.next_pending(self.url)
+            if url is None:
+                break
 
             if write_count % 12 == 0:
                 time.sleep(randint(sleep_time_lower, sleep_time_upper))
@@ -49,24 +65,54 @@ class Websitescrap:
             write_count += 1
 
             response = request_client.request_with_proxy_header(url)
-            if not response or not response.status_code == 200:
+            if response is None:
+                self.store.mark_processed(self.url, url, None)
+                continue
+
+            # the addresses the fetch passed through by redirects and ended at get the same result,
+            # so they are not fetched again
+            reached_urls = [r.url for r in response.history] + [response.url]
+            reached_urls = [u for u in reached_urls if is_local_url(u, self.url)]
+            # where the redirects ended, recorded on the row of url, so the page saved for url can be found by it
+            final_url = response.url if response.history else None
+
+            if response.status_code != 200:
+                self.store.mark_processed(self.url, url, response.status_code, reached_urls=reached_urls,
+                                          final_url=final_url)
+                continue
+
+            if not is_html(response):
+                # a file such as a PDF or an image: recorded, but neither saved nor searched for links
+                self.store.mark_processed(self.url, url, 200, reached_urls=reached_urls, status="skipped",
+                                          final_url=final_url)
+                continue
+
+            if url_key(response.url) != url_key(url) and self.store.is_crawled(self.url, response.url):
+                # redirected to a page crawled already: do not save it twice
+                self.store.mark_processed(self.url, url, 200, reached_urls=reached_urls, final_url=final_url)
                 continue
 
             # write response.text to a json dump file
-            write_url_data(url, response.text)
+            file_name = write_url_data(url, response.text)
 
             # get the urls for local page
-            local_urls = [*get_links(response.text, self.url).keys()]
+            local_urls = [*get_links(response.text, self.url, response.url).keys()]
 
             # filter the urls of foreign urls or dummy urls
             local_urls = get_filtered_links(local_urls, self.url)
 
-            for i in local_urls:
-                if not redis.sismember("processed_urls", i):
-                    redis.sadd("new_urls", i)
-            redis_cleanup(self.url)
+            # URLs already queued or processed are not queued again
+            self.store.mark_processed(self.url, url, response.status_code, local_urls, reached_urls,
+                                      file=file_name, final_url=final_url)
             if write_count % write_flag == 0:
                 print('Processed')
+
+        print("\ncrawling finished: {done} done, {skipped} not web pages, {failed} failed\n".format(
+            **self.store.counts(self.url)))
+        retryable = self.store.count_retryable(self.url, config.MAX_FETCH_ATTEMPTS)
+        if retryable:
+            print("{} pages failed with a temporary error; run the same command again to retry them\n".format(
+                retryable))
 
 
 def str2bool(v):
@@ -83,8 +129,10 @@ def str2bool(v):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('website_address')
-    parser.add_argument("-s", "--start_afresh", help="whether to start a fresh crawling", required=False, default=True,
-                        action='store', dest='start_afresh')
+    parser.add_argument("-s", "--start_afresh",
+                        help="discard the saved progress for this website and crawl it again from the start; "
+                             "by default an interrupted crawl is resumed",
+                        required=False, default=False, action='store', dest='start_afresh')
 
     args = parser.parse_args()
     website = args.website_address
@@ -95,7 +143,10 @@ def main():
         return
 
     scrapper = Websitescrap(website, start_afresh=start_afresh)
-    scrapper.crawl(5, 18)
+    try:
+        scrapper.crawl(5, 18)
+    except KeyboardInterrupt:
+        print("\nstopped; run the same command again to resume")
 
 
 if __name__ == '__main__':
