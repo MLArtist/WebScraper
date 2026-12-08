@@ -3,6 +3,7 @@ import json
 import os
 import time
 from random import randint
+from urllib.parse import urlsplit
 
 from utils.extract_links_from_webpage import get_links
 from utils.request_client import ReqestClient, is_html
@@ -39,7 +40,8 @@ class Websitescrap:
 
     def crawl(self, sleep_time_lower=30, sleep_time_upper=121):
         counts = self.store.counts(self.url)
-        if counts["done"] or counts["skipped"] or counts["failed"]:
+        # failed pages queued again count: they are pending now, and may be all that was recorded
+        if counts["done"] or counts["skipped"] or counts["failed"] or self.retried:
             print("\nresuming crawling: {done} done, {skipped} skipped (not web pages or off-site), "
                   "{failed} failed, {pending} pending\n".format(**counts))
             if self.retried:
@@ -132,6 +134,19 @@ def str2bool(v):
         raise argparse.ArgumentTypeError('Boolean value expected.')
 
 
+def is_website_address(address):
+    """Return whether an address is a full web address: an http or https scheme, a host name and a valid port,
+    if it has one."""
+    try:
+        parts = urlsplit(address)
+        # reading the port checks it
+        parts.port
+    except ValueError:
+        # a malformed address, such as "http://[example.com" or "https://example.com:abc"
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('website_address')
@@ -144,8 +159,9 @@ def main():
     website = args.website_address
     start_afresh = str2bool(args.start_afresh)
 
-    if not website.startswith("http"):
-        print("\033[91m {}\033[00m".format("Please include website scheme (http/https) in the provided address"))
+    if not is_website_address(website):
+        print("\033[91m {}\033[00m".format(
+            "Please give the website's full address, with its scheme (http/https), such as https://example.com"))
         return
 
     scrapper = Websitescrap(website, start_afresh=start_afresh)

@@ -45,20 +45,24 @@ class ReqestClient(Proxy):
         """Fetch a URL; returns None when the request fails. The body of a response that is not
         a web page (see is_html) is not downloaded."""
         header = {'User-Agent': ua.user_agent()}
+        kwargs = {}
+        if config.USE_PROXY_SERVER:
+            # not caught: if no proxy can be had, the crawl stops rather than failing every page
+            proxy = self.generate_proxy()
+            kwargs = {"proxies": proxy, "auth": HTTPProxyAuth("", "")}
 
         try:
-            if config.USE_PROXY_SERVER:
-                proxy = self.generate_proxy()
-                auth = HTTPProxyAuth("", "")
-                try:
-                    return fetch(url, proxies=proxy, auth=auth, headers=header)
-                except requests.RequestException:
-                    # remove the invalid proxy from the proxy list and update in the file
-                    self.remove_proxy(proxy["http"])
-                    raise
-            else:
-                return fetch(url, headers=header)
+            return fetch(url, headers=header, **kwargs)
         except requests.RequestException:
+            if config.USE_PROXY_SERVER:
+                # remove the invalid proxy from the proxy list and update in the file
+                self.remove_proxy(proxy["http"])
+            return None
+        except ValueError as e:
+            # a bad address, such as a redirect to a malformed one, can make requests raise a ValueError, not one of
+            # its own errors: count it as a failed request, else the crawl stops, and stops again at this URL on
+            # resume. Other errors, such as a missing CA bundle, would fail every page, so they stop the crawl
+            print("Request failed: %s: %s: %s" % (url, type(e).__name__, e))
             return None
 
 

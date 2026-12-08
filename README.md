@@ -83,7 +83,7 @@ Replace `URL` with the URL of the website you want to scrape.
 
 Progress is saved in `data/urls.db`, a SQLite database that records every URL queued, fetched or failed for each website. If the crawl stops (Ctrl+C, a crash or a restart), run the same command with the same `URL` to resume: URLs already fetched are skipped, and the page that was being fetched is fetched again. Pages that failed with a temporary error (no response, a timeout, `429 Too Many Requests` or a `5xx` server error) are also tried again on each run, up to `MAX_FETCH_ATTEMPTS` times in all (set in `config.py`); pages that returned another error, such as `404`, are not.
 
-Addresses that differ only by `http://` or `https://`, by `www.`, by the case of the host name, by a trailing `/` after the host name or by a `#fragment` count as the same page, and as the same website. The addresses a page is reached through by redirects are recorded too, so they are not fetched again.
+Addresses that differ only by `http://` or `https://`, by `www.`, by the case of the host name, by a trailing `.` at the end of the host name, by a default port (`:80` for `http://`, `:443` for `https://`), by a trailing `/` after the host name or by a `#fragment` count as the same page, and as the same website. The addresses a page is reached through by redirects are recorded too, so they are not fetched again.
 
 Only web pages (HTML) are saved and searched for links. Other files, such as PDFs or images linked without a file extension, are recorded but not downloaded. A link that redirects to another website, such as a sign-in link that leads to an identity provider, is recorded too, but the page it ends at is neither saved nor searched for links.
 

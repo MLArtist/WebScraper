@@ -4,6 +4,10 @@ import sqlite3
 import config
 from utils.url_utils import url_key
 
+# the version of url_key the stored keys were made with; raise it whenever url_key changes, so the stored keys
+# are made again: a pending URL whose key changed would no longer find its row, which would stay pending for ever
+KEY_VERSION = 1
+
 # failed URLs worth fetching again: no response, request timeout, too many requests, or a server error
 _RETRYABLE = ("site = ? AND status = 'failed' AND attempts < ? "
               "AND (status_code IS NULL OR status_code IN (408, 429) OR status_code >= 500)")
@@ -20,7 +24,8 @@ class UrlStore:
         skipped: fetched, but neither saved nor searched for links: either the response, with status code 200,
                  is not an HTML page, or the fetch was redirected to another website
         failed:  fetched with another status code, or the request failed (status_code is NULL)
-    and the number of times it was fetched (attempts), which limits how often a failed URL is retried.
+    and the number of times it was fetched, directly or through a redirect (attempts), which limits how often
+    a failed URL is retried.
 
     A fetched URL's row also records where its page went:
         file:      the name of the file in config.DATA_DIR its page was saved in; NULL unless the page was saved
@@ -50,6 +55,21 @@ class UrlStore:
                 )
             """)
             self.conn.execute("CREATE INDEX IF NOT EXISTS urls_site_status ON urls (site, status)")
+            if self.conn.execute("PRAGMA user_version").fetchone()[0] < KEY_VERSION:
+                self._remake_keys()
+                self.conn.execute("PRAGMA user_version = {}".format(KEY_VERSION))
+
+    def _remake_keys(self):
+        """Give each URL the key the current url_key makes for it.
+
+        Where two URLs of a website now get one key, the row that has it already is kept and the other is dropped.
+        Websites keep their keys: a crawl started from an address whose key changed starts again from the start.
+        """
+        for rowid, key, url in self.conn.execute("SELECT rowid, url_key, url FROM urls").fetchall():
+            new_key = url_key(url)
+            if new_key != key:
+                self.conn.execute("UPDATE OR IGNORE urls SET url_key = ? WHERE rowid = ?", (new_key, rowid))
+                self.conn.execute("DELETE FROM urls WHERE rowid = ? AND url_key = ?", (rowid, key))
 
     def clear(self, site):
         """Forget every URL recorded for a website."""
@@ -96,7 +116,8 @@ class UrlStore:
         """Record the result of fetching a URL and queue the URLs found on it, in one transaction.
 
         reached_urls are the addresses the fetch passed through by redirects and ended at; they get the
-        same result, so they are not fetched again, unless they were fetched successfully already.
+        same result, and count the fetch as an attempt, so they are not fetched again, unless they were fetched
+        successfully already.
         status is "done" or "failed" by status_code, unless given.
         file is the name of the file the page was saved in, if it was saved, and final_url the address the
         redirects ended at, if the fetch was redirected; both are recorded on the row of url only.
@@ -106,15 +127,20 @@ class UrlStore:
         site = url_key(site)
         with self.conn:
             self.conn.execute(
-                "UPDATE urls SET attempts = attempts + 1, file = ?, final_url = ? WHERE site = ? AND url_key = ?",
+                "UPDATE urls SET file = ?, final_url = ? WHERE site = ? AND url_key = ?",
                 (file, final_url, site, url_key(url)),
             )
+            # url is usually among reached_urls too: record each page once, so its attempts go up by one
+            addresses = {}
             for address in [url, *reached_urls]:
+                addresses.setdefault(url_key(address), address)
+            for key, address in addresses.items():
                 self._insert_pending(site, [address])
                 self.conn.execute(
-                    "UPDATE urls SET status = ?, status_code = ?, processed_at = CURRENT_TIMESTAMP "
+                    "UPDATE urls SET status = ?, status_code = ?, attempts = attempts + 1, "
+                    "processed_at = CURRENT_TIMESTAMP "
                     "WHERE site = ? AND url_key = ? AND status IN ('pending', 'failed')",
-                    (status, status_code, site, url_key(address)),
+                    (status, status_code, site, key),
                 )
             self._insert_pending(site, found_urls)
 
