@@ -6,19 +6,18 @@ from random import randint
 from urllib.parse import urlsplit
 
 from utils.extract_links_from_webpage import get_links
-from utils.request_client import ReqestClient, is_html
+from utils.proxy_utils.proxy import ProxyUnavailable
+from utils.request_client import RequestClient, is_html
 from utils.url_store import UrlStore
 from utils.url_utils import get_filtered_links, is_local_url, url_key, url_uuid
 import config
-
-request_client = ReqestClient()
 
 
 def write_url_data(url, response_text):
     """Save a page, replacing any earlier copy of it, and return the name of its file in config.DATA_DIR."""
     os.makedirs(config.DATA_DIR, exist_ok=True)
     file_name = url_uuid(url) + ".json"
-    file_path = config.DATA_DIR + file_name
+    file_path = os.path.join(config.DATA_DIR, file_name)
     # write a temporary file and then move it into place, so a crawl stopped mid-write leaves no broken file
     tmp_path = file_path + ".tmp"
     with open(tmp_path, "w") as fp:
@@ -30,6 +29,8 @@ def write_url_data(url, response_text):
 class Websitescrap:
     def __init__(self, url, start_afresh=False):
         self.url = url
+        # first, so wrong proxy settings stop the crawl before the saved progress is touched
+        self.request_client = RequestClient()
         self.store = UrlStore()
         if start_afresh:
             self.store.clear(url)
@@ -59,14 +60,16 @@ class Websitescrap:
             if write_count % 12 == 0:
                 time.sleep(randint(sleep_time_lower, sleep_time_upper))
             else:
-                time.sleep(randint(sleep_time_lower, int(sleep_time_upper / 2)))
+                # never below sleep_time_lower: randint fails when its upper bound is below its lower one
+                time.sleep(randint(sleep_time_lower, max(sleep_time_lower, sleep_time_upper // 2)))
 
             if write_count % write_flag == 0:
                 print('Processing %s' % url)
 
             write_count += 1
 
-            response = request_client.request_with_proxy_header(url)
+            # a ProxyUnavailable error leaves url pending, so it is fetched on resume
+            response = self.request_client.request_with_proxy_header(url)
             if response is None:
                 self.store.mark_processed(self.url, url, None)
                 continue
@@ -153,22 +156,25 @@ def main():
     parser.add_argument("-s", "--start_afresh",
                         help="discard the saved progress for this website and crawl it again from the start; "
                              "by default an interrupted crawl is resumed",
-                        required=False, default=False, action='store', dest='start_afresh')
+                        required=False, default=False, action='store', dest='start_afresh', type=str2bool)
 
     args = parser.parse_args()
     website = args.website_address
-    start_afresh = str2bool(args.start_afresh)
+    start_afresh = args.start_afresh
 
     if not is_website_address(website):
         print("\033[91m {}\033[00m".format(
             "Please give the website's full address, with its scheme (http/https), such as https://example.com"))
         return
 
-    scrapper = Websitescrap(website, start_afresh=start_afresh)
     try:
+        scrapper = Websitescrap(website, start_afresh=start_afresh)
         scrapper.crawl(5, 18)
     except KeyboardInterrupt:
         print("\nstopped; run the same command again to resume")
+    except ProxyUnavailable as e:
+        print("\033[91m {}\033[00m".format("Proxy error: {}".format(e)))
+        print("stopped; run the same command again to resume once it is fixed")
 
 
 if __name__ == '__main__':

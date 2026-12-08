@@ -26,16 +26,23 @@ def url_key(url):
     "https://example.com./#top" all give "example.com/".
 
     Changing what this returns changes the keys of URLs stored already: raise url_store.KEY_VERSION with it.
+
+    A key is made for every URL found and stored, so this must not raise.
     """
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # an address this version of Python rejects, such as "https://[example.com]/" stored by Python 3.10, which
+        # accepted it, is its own key
+        return url
     userinfo, at, host = parts.netloc.lower().rpartition("@")
     port = ""
     # split off the port, but not at a colon of an IPv6 address such as "[::1]"
     if ":" in host and not host.endswith("]"):
         host, _, port = host.rpartition(":")
-    # an invalid port is kept as it is: a key is made for every URL found, so it must not raise. isdigit() alone
-    # would let through digits int() rejects, such as "²"
-    if port.isascii() and port.isdigit() and int(port) == _DEFAULT_PORTS.get(parts.scheme):
+    # an invalid port is kept as it is. The port is compared as text: int() refuses more than 4300 digits, and
+    # isdigit() alone would let through digits that are not 0-9, such as "²"
+    if port.isascii() and port.isdigit() and port.lstrip("0") == str(_DEFAULT_PORTS.get(parts.scheme)):
         port = ""
     netloc = userinfo + at + strip_www(host.rstrip(".")) + (":" + port if port else "")
     return netloc + (parts.path or "/") + ("?" + parts.query if parts.query else "")

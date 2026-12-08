@@ -1,16 +1,22 @@
 import os
+import platform
 import sqlite3
 
 import config
 from utils.url_utils import url_key
 
 # the version of url_key the stored keys were made with; raise it whenever url_key changes, so the stored keys
-# are made again: a pending URL whose key changed would no longer find its row, which would stay pending for ever
-KEY_VERSION = 1
+# are made again: a pending URL whose key changed would no longer find its row, which would stay pending for ever.
+# They are also made again when the version of Python changes, as versions split some URLs differently
+KEY_VERSION = 2
 
 # failed URLs worth fetching again: no response, request timeout, too many requests, or a server error
 _RETRYABLE = ("site = ? AND status = 'failed' AND attempts < ? "
               "AND (status_code IS NULL OR status_code IN (408, 429) OR status_code >= 500)")
+
+# how far a row's URL got: a row further on is kept when two rows get one key, and a done row, whose page was saved,
+# over a skipped one
+_PROGRESS = {"pending": 0, "failed": 1, "skipped": 2, "done": 3}
 
 
 class UrlStore:
@@ -55,21 +61,59 @@ class UrlStore:
                 )
             """)
             self.conn.execute("CREATE INDEX IF NOT EXISTS urls_site_status ON urls (site, status)")
-            if self.conn.execute("PRAGMA user_version").fetchone()[0] < KEY_VERSION:
+            self.conn.execute("CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            keys_made_by = "url_key {}, Python {}".format(KEY_VERSION, platform.python_version())
+            row = self.conn.execute("SELECT value FROM meta WHERE name = 'keys_made_by'").fetchone()
+            if row is None or row[0] != keys_made_by:
                 self._remake_keys()
-                self.conn.execute("PRAGMA user_version = {}".format(KEY_VERSION))
+                self.conn.execute("INSERT OR REPLACE INTO meta (name, value) VALUES ('keys_made_by', ?)",
+                                  (keys_made_by,))
 
     def _remake_keys(self):
-        """Give each URL the key the current url_key makes for it.
+        """Give each website and each URL the key the current url_key makes for it.
 
-        Where two URLs of a website now get one key, the row that has it already is kept and the other is dropped.
-        Websites keep their keys: a crawl started from an address whose key changed starts again from the start.
+        A website's key is made from the address its crawl started from: the URL stored under the website's own key.
+        Where several rows now get one key, one is kept: the one fetched furthest (see _PROGRESS), else the one
+        found first, so a page fetched already is not fetched again. It takes the most attempts of the rows, so a
+        page is not given more tries, and the file of one whose page was saved, if it has none of its own.
         """
-        for rowid, key, url in self.conn.execute("SELECT rowid, url_key, url FROM urls").fetchall():
-            new_key = url_key(url)
-            if new_key != key:
-                self.conn.execute("UPDATE OR IGNORE urls SET url_key = ? WHERE rowid = ?", (new_key, rowid))
-                self.conn.execute("DELETE FROM urls WHERE rowid = ? AND url_key = ?", (rowid, key))
+        cursor = self.conn.cursor()
+        cursor.row_factory = sqlite3.Row
+        rows = cursor.execute("SELECT rowid, * FROM urls ORDER BY rowid").fetchall()
+        start_urls = {r["site"]: r["url"] for r in rows if r["url_key"] == r["site"]}
+        first_urls = {}
+        for r in rows:
+            first_urls.setdefault(r["site"], r["url"])
+
+        def site_key(site):
+            if site in start_urls:
+                return url_key(start_urls[site])
+            # keys made by KEY_VERSION 1, which gave a website and its start URL different keys: the website's key is
+            # made again from itself, with the scheme of its first URL, normally the address its crawl started from
+            return url_key(first_urls[site].partition(":")[0].lower() + "://" + site)
+
+        site_keys = {site: site_key(site) for site in first_urls}
+        groups = {}  # new (site, url_key): the rows that get it, oldest first
+        for r in rows:
+            groups.setdefault((site_keys[r["site"]], url_key(r["url"])), []).append(r)
+        dropped, changed = [], []
+        for (site, key), group in groups.items():
+            kept = max(group, key=lambda r: (_PROGRESS[r["status"]], -r["rowid"]))
+            attempts, file, final_url = kept["attempts"], kept["file"], kept["final_url"]
+            if len(group) > 1:
+                dropped += [r["rowid"] for r in group if r is not kept]
+                attempts = max(r["attempts"] for r in group)
+                saved = [r for r in group if r["file"] is not None]
+                if file is None and saved:
+                    file, final_url = saved[0]["file"], saved[0]["final_url"]
+            new = (site, key, attempts, file, final_url)
+            if new != (kept["site"], kept["url_key"], kept["attempts"], kept["file"], kept["final_url"]):
+                changed.append(new + (kept["rowid"],))
+        self.conn.executemany("DELETE FROM urls WHERE rowid = ?", [(rowid,) for rowid in dropped])
+        # change the rows in two steps, so no row takes a key that another row still has. No key starts with "#"
+        self.conn.executemany("UPDATE urls SET url_key = '#' || rowid WHERE rowid = ?", [(c[-1],) for c in changed])
+        self.conn.executemany(
+            "UPDATE urls SET site = ?, url_key = ?, attempts = ?, file = ?, final_url = ? WHERE rowid = ?", changed)
 
     def clear(self, site):
         """Forget every URL recorded for a website."""
