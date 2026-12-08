@@ -85,7 +85,7 @@ Progress is saved in `data/urls.db`, a SQLite database that records every URL qu
 
 Addresses that differ only by `http://` or `https://`, by `www.`, by the case of the host name, by a trailing `/` after the host name or by a `#fragment` count as the same page, and as the same website. The addresses a page is reached through by redirects are recorded too, so they are not fetched again.
 
-Only web pages (HTML) are saved and searched for links. Other files, such as PDFs or images linked without a file extension, are recorded but not downloaded.
+Only web pages (HTML) are saved and searched for links. Other files, such as PDFs or images linked without a file extension, are recorded but not downloaded. A link that redirects to another website, such as a sign-in link that leads to an identity provider, is recorded too, but the page it ends at is neither saved nor searched for links.
 
 > If you wish to start the crawling process again from a supplied address, discarding the saved progress for that website, you can use the following command. Pages fetched again replace their earlier copies in `data/`:
 > 
@@ -117,7 +117,7 @@ WebScraper generates output in the form of JSON files, which are stored in the `
    }
    ```
 
-Each saved page is also recorded in `data/urls.db`, where the row of its URL names its file in the `file` column. `file` is empty for URLs whose page was not saved: those not fetched yet, those that failed, files that are not web pages, and URLs that redirected to a page saved already. When a URL redirected, the `final_url` column holds the address it ended at, and its file holds the page at that address. A page reached only through a redirect therefore has no file of its own: look for its address in `final_url`. To list the saved pages:
+Each saved page is also recorded in `data/urls.db`, where the row of its URL names its file in the `file` column. `file` is empty for URLs whose page was not saved: those not fetched yet, those that failed, files that are not web pages, and URLs that redirected to another website or to a page saved already. When a URL redirected, the `final_url` column holds the address it ended at, and its file holds the page at that address. A page reached only through a redirect therefore has no file of its own: look for its address in `final_url`. To list the saved pages:
 
    ```bash
    sqlite3 data/urls.db "SELECT url, final_url, file FROM urls WHERE file IS NOT NULL"

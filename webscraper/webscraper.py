@@ -40,8 +40,8 @@ class Websitescrap:
     def crawl(self, sleep_time_lower=30, sleep_time_upper=121):
         counts = self.store.counts(self.url)
         if counts["done"] or counts["skipped"] or counts["failed"]:
-            print("\nresuming crawling: {done} done, {skipped} not web pages, {failed} failed, "
-                  "{pending} pending\n".format(**counts))
+            print("\nresuming crawling: {done} done, {skipped} skipped (not web pages or off-site), "
+                  "{failed} failed, {pending} pending\n".format(**counts))
             if self.retried:
                 print("trying again {} pages that failed with a temporary error\n".format(self.retried))
         else:
@@ -76,6 +76,12 @@ class Websitescrap:
             # where the redirects ended, recorded on the row of url, so the page saved for url can be found by it
             final_url = response.url if response.history else None
 
+            if not is_local_url(response.url, self.url):
+                # redirected to another website: recorded, but its page is neither saved nor searched for links
+                self.store.mark_processed(self.url, url, response.status_code, reached_urls=reached_urls,
+                                          status="skipped", final_url=final_url)
+                continue
+
             if response.status_code != 200:
                 self.store.mark_processed(self.url, url, response.status_code, reached_urls=reached_urls,
                                           final_url=final_url)
@@ -107,8 +113,8 @@ class Websitescrap:
             if write_count % write_flag == 0:
                 print('Processed')
 
-        print("\ncrawling finished: {done} done, {skipped} not web pages, {failed} failed\n".format(
-            **self.store.counts(self.url)))
+        print("\ncrawling finished: {done} done, {skipped} skipped (not web pages or off-site), "
+              "{failed} failed\n".format(**self.store.counts(self.url)))
         retryable = self.store.count_retryable(self.url, config.MAX_FETCH_ATTEMPTS)
         if retryable:
             print("{} pages failed with a temporary error; run the same command again to retry them\n".format(
