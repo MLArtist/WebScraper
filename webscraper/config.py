@@ -13,4 +13,17 @@ MAX_FETCH_ATTEMPTS = 3
 # URL exclusions
 EXCLUDED_URL_EXTENSIONS = ["application", "audio", "video", "image"]
 
-USE_PROXY_SERVER = False
+# Proxies. How pages are fetched, set by the PROXY_MODE environment variable:
+#   off       directly (the default)
+#   provider  through the proxies in PROXY_URLS, such as those of a proxy provider
+#   free      through free public proxies listed on https://www.sslproxies.org/. Strangers run them: they can read and
+#             change pages fetched over http://, and many are slow or dead. Use them for testing only
+PROXY_MODE = (os.environ.get("PROXY_MODE") or "off").strip().lower()
+
+# for PROXY_MODE provider, from the environment so passwords stay out of the code: proxy addresses, as
+# scheme://username:password@host:port, separated by commas or white space. A provider's gateway, which sends each
+# request out from a new IP address, is one address
+PROXY_URLS = os.environ.get("PROXY_URLS", "")
+
+# times a page is requested when its proxy fails, each time through another proxy if there is another; at least once
+PROXY_ATTEMPTS = 3

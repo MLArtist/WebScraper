@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 
 from utils.media_extensions import media_extensions_list
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
 
 def url_uuid(url):
     """Return the name-based UUID of a URL, used to name the file its page is saved in."""
@@ -19,11 +21,30 @@ def url_key(url):
     """Return the form of a URL that identifies its page, so that variants of one URL are crawled once.
 
     The scheme is left out, so http:// and https:// give one page; the host is lowercased and loses its
-    "www." prefix; an empty path becomes "/"; and the #fragment, which points into the page, is dropped:
-    "http://WWW.Example.com", "https://example.com/" and "https://example.com/#top" all give "example.com/".
+    "www." prefix, a trailing dot and the scheme's default port; an empty path becomes "/"; and the #fragment,
+    which points into the page, is dropped: "http://WWW.Example.com", "https://example.com:443/" and
+    "https://example.com./#top" all give "example.com/".
+
+    Changing what this returns changes the keys of URLs stored already: raise url_store.KEY_VERSION with it.
+
+    A key is made for every URL found and stored, so this must not raise.
     """
-    parts = urlsplit(url)
-    netloc = strip_www(parts.netloc.lower())
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        # an address this version of Python rejects, such as "https://[example.com]/" stored by Python 3.10, which
+        # accepted it, is its own key
+        return url
+    userinfo, at, host = parts.netloc.lower().rpartition("@")
+    port = ""
+    # split off the port, but not at a colon of an IPv6 address such as "[::1]"
+    if ":" in host and not host.endswith("]"):
+        host, _, port = host.rpartition(":")
+    # an invalid port is kept as it is. The port is compared as text: int() refuses more than 4300 digits, and
+    # isdigit() alone would let through digits that are not 0-9, such as "²"
+    if port.isascii() and port.isdigit() and port.lstrip("0") == str(_DEFAULT_PORTS.get(parts.scheme)):
+        port = ""
+    netloc = userinfo + at + strip_www(host.rstrip(".")) + (":" + port if port else "")
     return netloc + (parts.path or "/") + ("?" + parts.query if parts.query else "")
 
 
@@ -68,9 +89,6 @@ def get_filtered_links(local_urls_list, website_full_url):
         # drop the #fragment: it points into a page, so "/guide#install" is the page "/guide"
         anchor = anchor.split("#", 1)[0]
         i = anchor.lower()
-        # discard javascripts tags
-        if "javascript:" in i:
-            continue
         # discard foreign links
         if not is_local_url(i, website_full_url):
             continue

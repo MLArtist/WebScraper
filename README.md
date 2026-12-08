@@ -2,7 +2,6 @@
 
 WebScraper is a Python-based web scraping tool designed to crawl websites efficiently while implementing sophisticated techniques to evade website security mechanisms and prevent blocking. Whether you require data extraction for research, analysis, or any other purpose, WebScraper streamlines the web scraping process, making it both effective and user-friendly.
 
-
 ## Features
 
 WebScraper offers several essential features to enhance your web scraping experience:
@@ -13,126 +12,87 @@ WebScraper offers several essential features to enhance your web scraping experi
 
 - **User-Agent Rotation:** Automatically switch User-Agents for each request to make your scraping activities appear more like legitimate user interactions.
 
-- **IP Rotation via Proxy Server:** Enable IP rotation through a proxy server to further disguise your scraping activities, making it challenging for websites to detect and block your access.
+- **IP Rotation via Proxies:** Send requests through a proxy provider's rotating proxies, your own proxies, or free public proxies (see [Proxies](#proxies)), making it challenging for websites to detect and block your access.
 
 These features collectively enhance the reliability and stealthiness of your web scraping tasks, enabling you to gather data with minimal disruption and increased success rates.
 
+## Installation
 
-## Getting Started
+Requires Python 3.x
 
-Follow these instructions to get a copy of WebScraper up and running on your local machine.
+```bash
+git clone https://github.com/MLArtist/WebScraper.git
+cd WebScraper
+pip install -r requirements.txt
+```
 
-### Prerequisites
+Or build the Docker image:
 
-Make sure you have the following prerequisites installed:
+```bash
+docker build -t webscraper .
+```
 
-- Python 3.x
-- Pip (Python package manager)
+## Usage
 
-### Installation
+```bash
+cd webscraper
+python -m webscraper https://example.com
+```
 
-#### Direct Installation
+Give the full address, including `http://` or `https://`.
 
-1. Clone this repository to your local machine:
+With Docker:
 
-   ```bash
-   git clone https://github.com/MLArtist/WebScraper.git
-   ```
+```bash
+docker run -d -v $(pwd):/app -w /app/webscraper webscraper python -m webscraper https://example.com
+```
 
-2. Navigate to the project directory:
+### Resuming
 
-   ```bash
-   cd WebScraper
-   ```
+Progress is saved in `data/urls.db`. If a crawl stops, run the same command again to resume it. Pages that failed with a temporary error (timeout, `429`, `5xx`) are retried, up to `MAX_FETCH_ATTEMPTS` times (set in `config.py`).
 
-3. Install the required Python dependencies:
+To discard the saved progress and start over:
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+python -m webscraper https://example.com --start_afresh true
+```
 
-Now, you're ready to start using WebScraper!
+### Proxies
 
-#### Docker Installation
+Set `PROXY_MODE` to choose how pages are fetched:
 
-If you prefer to use Docker for installation, follow these steps:
+- `off`: directly (the default).
+- `provider`: through the proxies in `PROXY_URLS`.
+- `free`: through free public proxies from [sslproxies.org](https://www.sslproxies.org/). They are unreliable and can read `http://` traffic, so use them for testing only.
 
-1. Make sure you have Docker installed on your system.
+`PROXY_URLS` takes one or more addresses as `scheme://username:password@host:port`, separated by commas or spaces. Percent-encode special characters in the username or password (`@` as `%40`). SOCKS proxies need `pip install 'requests[socks]'`.
 
-2. build the WebScraper Docker image:
+```bash
+export PROXY_MODE=provider
+export PROXY_URLS='http://USERNAME:PASSWORD@gateway.example-provider.com:7000'
+python -m webscraper https://example.com
+```
 
-   ```bash
-   docker build -t webscraper -f Dockerfile .
-   ```
+With Docker, add `-e PROXY_MODE=provider -e PROXY_URLS` to `docker run`.
 
-Now, you can use WebScraper in a Docker container!
+If the proxies can't be reached, the crawl stops; fix the setting and run the same command to resume.
 
+## Output
 
-### Usage
+Each page is saved as a JSON file in `data/`, keyed by its URL:
 
-#### Direct Usage
+```json
+{
+  "https://example.com/page": "<html>...</html>"
+}
+```
 
-To start scraping, use the following command:
+Only HTML pages are saved. To list saved pages and their files:
 
-   ```bash
-   cd webscraper
-   python -m webscraper URL
-  ```
-
-Replace `URL` with the URL of the website you want to scrape.
-
-Progress is saved in `data/urls.db`, a SQLite database that records every URL queued, fetched or failed for each website. If the crawl stops (Ctrl+C, a crash or a restart), run the same command with the same `URL` to resume: URLs already fetched are skipped, and the page that was being fetched is fetched again. Pages that failed with a temporary error (no response, a timeout, `429 Too Many Requests` or a `5xx` server error) are also tried again on each run, up to `MAX_FETCH_ATTEMPTS` times in all (set in `config.py`); pages that returned another error, such as `404`, are not.
-
-Addresses that differ only by `http://` or `https://`, by `www.`, by the case of the host name, by a trailing `/` after the host name or by a `#fragment` count as the same page, and as the same website. The addresses a page is reached through by redirects are recorded too, so they are not fetched again.
-
-Only web pages (HTML) are saved and searched for links. Other files, such as PDFs or images linked without a file extension, are recorded but not downloaded. A link that redirects to another website, such as a sign-in link that leads to an identity provider, is recorded too, but the page it ends at is neither saved nor searched for links.
-
-> If you wish to start the crawling process again from a supplied address, discarding the saved progress for that website, you can use the following command. Pages fetched again replace their earlier copies in `data/`:
-> 
->   ```bash
->   cd webscraper
->   python -m webscraper URL --start_afresh true
->   ```
-> Replace `URL` with the URL of the website you want to scrape.
-
-
-#### Via Docker
-
-To run WebScraper using Docker, execute the following command:
-
-   ```bash
-   docker run -d -v $(pwd):/app -w /app/webscraper webscraper \
-   python -m webscraper URL
-   ```
-
-Replace `URL` with the URL of the website you want to scrape.
-
-#### Output
-
-WebScraper generates output in the form of JSON files, which are stored in the `/data/` directory. Each JSON file contains the raw HTML content of a webpage, keyed by the page's URL:
-
-   ```json
-   {
-     "https://example.com/page": "Raw HTML content of the webpage associated with the URL"
-   }
-   ```
-
-Each saved page is also recorded in `data/urls.db`, where the row of its URL names its file in the `file` column. `file` is empty for URLs whose page was not saved: those not fetched yet, those that failed, files that are not web pages, and URLs that redirected to another website or to a page saved already. When a URL redirected, the `final_url` column holds the address it ended at, and its file holds the page at that address. A page reached only through a redirect therefore has no file of its own: look for its address in `final_url`. To list the saved pages:
-
-   ```bash
-   sqlite3 data/urls.db "SELECT url, final_url, file FROM urls WHERE file IS NOT NULL"
-   ```
-
-
-## Acknowledgments
-
-- Special thanks to the open-source community for providing valuable libraries and tools that made this project possible.
-
+```bash
+sqlite3 data/urls.db "SELECT url, final_url, file FROM urls WHERE file IS NOT NULL"
+```
 
 ## Note
 
-Web scraping should always be done responsibly and in compliance with the website's terms of service and legal regulations. Before using WebScraper, make sure you have the necessary permissions to scrape data from the targeted website.
-
-Additionally, keep in mind that scraping large amounts of data or scraping too frequently from a website can put strain on the site's resources and may result in IP bans or legal action. Please use WebScraper responsibly and ethically.
-
-The maintainers of this repository are not responsible for any misuse or legal consequences arising from the use of WebScraper. Users are encouraged to familiarize themselves with web scraping best practices and legal guidelines before using this tool.
+Scrape responsibly: follow each website's terms of service and the law, and avoid putting heavy load on the sites you crawl.

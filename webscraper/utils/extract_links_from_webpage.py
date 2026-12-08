@@ -1,3 +1,4 @@
+import re
 from collections import Counter
 from urllib.parse import urljoin, urlsplit
 
@@ -17,7 +18,6 @@ def get_links(text, website_full_url, page_url):
     """
 
     local_urls = list()
-    foreign_urls = list()
 
     soup = BeautifulSoup(text, "lxml")
 
@@ -55,21 +55,19 @@ def get_links(text, website_full_url, page_url):
         if link_scheme not in ("", "http", "https"):
             continue
         if link_scheme:
-            if is_local_url(anchor, website_full_url):
-                local_urls.append(anchor)
-            else:
-                foreign_urls.append(anchor)
+            link_url = anchor
         elif anchor.startswith('/'):
-            local_link = base_url + anchor
-            local_urls.append(local_link)
-        elif is_local_url("{}://{}".format(scheme, anchor), website_full_url):
-            # a link written without its scheme, such as "www.example.com/x"
-            local_link = "{}://{}".format(scheme, anchor)
-            local_urls.append(local_link)
+            link_url = base_url + anchor
         else:
-            # a relative link, including one whose name starts with "http", such as "http-client.html"
-            local_link = urljoin(document_url, anchor)
-            local_urls.append(local_link)
+            # a link written without its scheme, such as "www.example.com/x". Not one with a username, such as an
+            # email address written without "mailto:" ("contact@example.com"): a browser takes it for a relative link
+            link_url = "{}://{}".format(scheme, anchor)
+            if "@" in re.split(r"[/?]", anchor, maxsplit=1)[0] or not is_local_url(link_url, website_full_url):
+                # a relative link, including one whose name starts with "http", such as "http-client.html"
+                link_url = urljoin(document_url, anchor)
+        # a <base href> on another website takes the page's relative links there too
+        if is_local_url(link_url, website_full_url):
+            local_urls.append(link_url)
     return dict(Counter(local_urls))
 
 
