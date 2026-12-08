@@ -17,7 +17,8 @@ class UrlStore:
     found first, which is the one fetched. Websites are identified the same way. Each row has a status:
         pending: found, not fetched yet
         done:    fetched with status code 200
-        skipped: fetched with status code 200, but not an HTML page, so neither saved nor searched for links
+        skipped: fetched, but neither saved nor searched for links: either the response, with status code 200,
+                 is not an HTML page, or the fetch was redirected to another website
         failed:  fetched with another status code, or the request failed (status_code is NULL)
     and the number of times it was fetched (attempts), which limits how often a failed URL is retried.
 
