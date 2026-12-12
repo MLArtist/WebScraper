@@ -18,7 +18,7 @@ These features collectively enhance the reliability and stealthiness of your web
 
 ## Installation
 
-Requires Python 3.x
+Requires Python 3.10 or newer. If Brotli or brotlicffi is installed in the same environment, it must be 1.2.0 or newer (`pip install -U brotli`).
 
 ```bash
 git clone https://github.com/MLArtist/WebScraper.git
@@ -87,7 +87,9 @@ Each page is saved as a JSON file in `data/`, keyed by its URL:
 }
 ```
 
-Only HTML pages are saved. To list saved pages and their files:
+Only HTML pages are saved. A page larger than 20 MB, or that takes more than 2 minutes to download, is given up and retried like a page that failed with a temporary error (`MAX_PAGE_MB` and `MAX_PAGE_SECONDS` in `config.py`). Through proxies, a page that is too slow is first requested again through another proxy.
+
+To list saved pages and their files:
 
 ```bash
 sqlite3 data/urls.db "SELECT url, final_url, file FROM urls WHERE file IS NOT NULL"

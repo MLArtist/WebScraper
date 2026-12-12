@@ -1,5 +1,7 @@
 import re
 import socket
+import sys
+import threading
 import traceback
 from urllib.parse import urlsplit
 
@@ -7,7 +9,21 @@ from bs4.dammit import EncodingDetector
 
 from utils.proxy_utils.proxy import ProxyPool, ProxyUnavailable, proxy_name, ua
 import requests
+import urllib3
 import config
+
+# older urllib3 decompresses a whole part of a body at once, so a small compressed page could fill memory before
+# config.MAX_PAGE_MB is checked
+if tuple(int(part) for part in urllib3.__version__.split(".")[:2]) < (2, 6):
+    raise ImportError("WebScraper needs urllib3 2.6 or newer, found {}: run pip install -r requirements.txt"
+                      .format(urllib3.__version__))
+# likewise urllib3 decompresses a whole brotli body at once with Brotli or brotlicffi older than 1.2.0, when either is
+# installed. It does so for any website that sends one, whatever encodings the request accepts
+_brotli = getattr(urllib3.response, "brotli", None)
+if _brotli is not None and not hasattr(_brotli.Decompressor(), "can_accept_more_data"):
+    raise ImportError("WebScraper needs {} 1.2.0 or newer when it is installed, found {}: run pip install -U {}, "
+                      "or uninstall it".format(_brotli.__name__, getattr(_brotli, "__version__", "an older version"),
+                                               _brotli.__name__))
 
 try:
     import socks
@@ -25,6 +41,94 @@ _PROXY_REACHED_STEPS = {"_tunnel", "_negotiate_SOCKS4", "_negotiate_SOCKS5"}
 # refused, TTL expired; SOCKS4: request rejected or failed
 _SOCKS5_SITE_ERRORS = ("0x03", "0x04", "0x05", "0x06")
 _SOCKS4_SITE_ERRORS = ("0x5b",)
+
+
+class DownloadLimitExceeded(requests.RequestException):
+    """A web page took longer than config.MAX_PAGE_SECONDS to download (slow), or was larger than config.MAX_PAGE_MB."""
+
+    def __init__(self, *args, slow=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.slow = slow
+
+
+class _Deadline:
+    """The time by which a request, its redirects and its body included, must have finished: config.MAX_PAGE_SECONDS
+    from now. Once it passes, the connections the request opened are shut down. That ends a read waiting for more of
+    the response, or one that goes on without end, inside requests, urllib3 or http.client, where the time cannot be
+    checked: headers sent slowly, a redirect's body, or a compressed body that never decodes to anything. The read
+    then fails, or ends as if the response had: check() tells which. Use it in a with statement around the request,
+    in the thread that makes the request."""
+
+    _current = threading.local()  # .deadline: the _Deadline of the request this thread is making
+    # once the deadline has passed, how often the sockets are shut down again, until the request ends
+    _REPEAT_SECONDS = 1
+
+    def __init__(self):
+        self.passed = False
+        self._ended = False
+        # copies of the sockets the request connected, which stay usable when the request closes its own, or wraps
+        # them in TLS. A socket is shut down for all its copies
+        self._sockets = []
+        self._lock = threading.Lock()
+        self._timer = None
+
+    def __enter__(self):
+        _Deadline._current.deadline = self
+        self._start_timer(config.MAX_PAGE_SECONDS)
+        return self
+
+    def __exit__(self, *exc_info):
+        _Deadline._current.deadline = None
+        with self._lock:
+            self._ended = True
+            self._timer.cancel()
+            for sock in self._sockets:
+                sock.close()
+
+    def _start_timer(self, seconds):
+        self._timer = threading.Timer(seconds, self._pass)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _pass(self):
+        with self._lock:
+            if self._ended:
+                return
+            self.passed = True
+            for sock in self._sockets:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    # closed by the other end already, or not connected yet
+                    pass
+            # a socket kept by _audit just before it connects cannot be shut down yet, and then connects all the same:
+            # shut the sockets down again until the request ends
+            self._start_timer(self._REPEAT_SECONDS)
+
+    def check(self, cause=None):
+        """Raise DownloadLimitExceeded, from cause, if the deadline has passed."""
+        if self.passed:
+            raise DownloadLimitExceeded("the page took longer than {} seconds to download".format(
+                config.MAX_PAGE_SECONDS), slow=True) from cause
+
+    @staticmethod
+    def _audit(event, args):
+        """Audit hook (see sys.addaudithook): keep a copy of each socket that the request this thread is making
+        connects, whether to the website or to a proxy, of any kind."""
+        if event != "socket.connect":
+            return
+        deadline = getattr(_Deadline._current, "deadline", None)
+        if deadline is None:
+            return
+        sock = args[0]
+        with deadline._lock:
+            if deadline.passed:
+                # such as for a redirect, followed once the connection that was shut down was closed
+                raise ConnectionAbortedError("the request's deadline has passed")
+            deadline._sockets.append(socket.socket(fileno=socket.dup(sock.fileno())))
+
+
+sys.addaudithook(_Deadline._audit)
 
 
 class ProxyFailed(Exception):
@@ -66,6 +170,11 @@ def proxy_failure(url, proxy, error):
 
     A proxy that does not answer in time counts as failed, though it may be waiting for a slow website: the page is
     asked again through another proxy, if there is another, which is right in both cases."""
+    if isinstance(error, DownloadLimitExceeded):
+        # a page too large is the website's. One too slow may have been slowed by the proxy or by the website: like a
+        # proxy that answers it could not reach the website, the proxy is a suspect, and the page is asked again
+        # through another proxy
+        return ProxyFailed(error, uncertain=True) if error.slow else None
     request = getattr(error, "request", None)
     if request is not None and request.url:
         # after a redirect, the request that failed is not the one for url
@@ -120,16 +229,79 @@ def is_html(response):
     return content_type in ("", "text/html", "application/xhtml+xml")
 
 
-def fetch(url, **kwargs):
-    """GET a URL, downloading the body only of a web page."""
-    response = requests.get(url, timeout=20, verify=True, stream=True, **kwargs)
-    if is_html(response):
-        # download the body now, so a download that fails counts as a failed request
-        response.content
-        set_encoding(response)
-    else:
-        # a file such as a PDF, an image or a video: close the connection without downloading it
+def _body_chunks(raw, size=64 * 1024):
+    """Yield the decoded body of a urllib3 response, a part at a time, until it ends.
+
+    read1, unlike response.iter_content, returns as soon as any of the body has come, rather than once a whole chunk
+    has, and from urllib3 2.6 decompresses no more than size at a time, so a small compressed body cannot fill memory
+    before _read_body checks its size."""
+    while True:
+        try:
+            chunk = raw.read1(size, decode_content=True)
+        except urllib3.exceptions.DecodeError:
+            if raw.tell() == 0:
+                # an empty body, such as a 204's, which a decoder such as zstd's fails to decode, as it is not
+                # compressed data. response.content would return b"" for it
+                return
+            raise
+        if not chunk:
+            return
+        yield chunk
+
+
+def _read_body(response):
+    """Download the body of a response requested with stream=True, for response.content and response.text, and close
+    the response. Raises DownloadLimitExceeded once the body is larger than config.MAX_PAGE_MB. A body that takes too
+    long is ended by fetch's _Deadline."""
+    max_bytes = config.MAX_PAGE_MB * 1024 * 1024
+    body = bytearray()
+    try:
+        for chunk in _body_chunks(response.raw):
+            body += chunk
+            if len(body) > max_bytes:
+                raise DownloadLimitExceeded("the page is larger than {} MB".format(config.MAX_PAGE_MB),
+                                            response=response)
+    except urllib3.exceptions.HTTPError as e:
+        # as in response.content, an error of urllib3, such as a timeout or a broken connection, becomes one of requests
+        raise requests.exceptions.ConnectionError(e, response=response)
+    finally:
         response.close()
+    # where response.content finds the body once it has been downloaded
+    response._content = bytes(body)
+    response._content_consumed = True
+
+
+def _drop_redirect_body(response, **kwargs):
+    """Response hook: close a redirect without downloading its body, which is not used, and which requests would
+    otherwise download in full, whatever its size, before it follows the redirect. A redirect with an empty Location
+    header is not followed: it is the final response, and its body is downloaded as a page's."""
+    if response.is_redirect and response.headers.get("Location"):
+        response.close()
+        # where requests finds a body that was downloaded already, so it does not read one
+        response._content = b""
+        response._content_consumed = True
+
+
+def fetch(url, **kwargs):
+    """GET a URL, downloading the body only of a web page, within config.MAX_PAGE_SECONDS and config.MAX_PAGE_MB."""
+    with _Deadline() as deadline:
+        try:
+            response = requests.get(url, timeout=20, verify=True, stream=True,
+                                    hooks={"response": _drop_redirect_body}, **kwargs)
+            if is_html(response):
+                # download the body now, so a download that fails counts as a failed request
+                _read_body(response)
+            else:
+                # a file such as a PDF, an image or a video: close the connection without downloading it
+                response.close()
+        except Exception as e:
+            # once the deadline has passed, the request failed because its connections were shut down
+            deadline.check(e)
+            raise
+        # the request may have ended as if the response had, cut short at the deadline
+        deadline.check()
+    if is_html(response):
+        set_encoding(response)
     return response
 
 
@@ -192,8 +364,9 @@ class RequestClient:
         page if there is one, until config.PROXY_ATTEMPTS attempts have failed. A proxy that cannot be used at all,
         because it cannot be reached or refuses the username and password, says nothing about the page: it does not
         count as an attempt, and a free one is dropped. Once every proxy has been tried for the page, it is sent again
-        through the proxies that could be used. A proxy that answers it could not reach the website counts as failed,
-        and a free one is dropped, only once another proxy reaches the website: the website may be down.
+        through the proxies that could be used. A proxy that answers it could not reach the website, or that takes
+        longer than config.MAX_PAGE_SECONDS to send the page, counts as failed, and a free one is dropped, only once
+        another proxy reaches the website: the website may be down, or slow.
 
         Raises ProxyUnavailable when no proxy can be used: with PROXY_MODE provider, when every proxy in PROXY_URLS
         has been tried for the page and none could be used; with free, when none of the free proxies on the list
@@ -260,6 +433,8 @@ class RequestClient:
             failure = proxy_failure(url, proxy, e) if proxy is not None else None
             if failure is not None:
                 raise failure
+            if isinstance(e, DownloadLimitExceeded):
+                print("Request failed: %s: %s" % (url, e))
             return None
         except ValueError as e:
             # a bad address, such as a redirect to a malformed one, can make requests raise a ValueError, not one of

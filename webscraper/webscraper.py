@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import sys
 import time
 from random import randint
 from urllib.parse import urlsplit
@@ -151,6 +152,9 @@ def is_website_address(address):
 
 
 def main():
+    """Crawl the website given on the command line. Returns the exit status: 0 when the crawl finished, 2 for a
+    malformed address, as for other command-line errors, 1 when the crawl stopped for a proxy error, and 130 when it
+    was interrupted, as for a command stopped by Ctrl-C."""
     parser = argparse.ArgumentParser()
     parser.add_argument('website_address')
     parser.add_argument("-s", "--start_afresh",
@@ -164,18 +168,22 @@ def main():
 
     if not is_website_address(website):
         print("\033[91m {}\033[00m".format(
-            "Please give the website's full address, with its scheme (http/https), such as https://example.com"))
-        return
+            "Please give the website's full address, with its scheme (http/https), such as https://example.com"),
+            file=sys.stderr)
+        return 2
 
     try:
         scrapper = Websitescrap(website, start_afresh=start_afresh)
         scrapper.crawl(5, 18)
     except KeyboardInterrupt:
-        print("\nstopped; run the same command again to resume")
+        print("\nstopped; run the same command again to resume", file=sys.stderr)
+        return 130
     except ProxyUnavailable as e:
-        print("\033[91m {}\033[00m".format("Proxy error: {}".format(e)))
-        print("stopped; run the same command again to resume once it is fixed")
+        print("\033[91m {}\033[00m".format("Proxy error: {}".format(e)), file=sys.stderr)
+        print("stopped; run the same command again to resume once it is fixed", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

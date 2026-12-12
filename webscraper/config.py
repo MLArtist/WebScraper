@@ -10,6 +10,14 @@ URL_DB_PATH = os.path.join(DATA_DIR, "urls.db")
 # each resumed crawl tries such pages again until they reach this number
 MAX_FETCH_ATTEMPTS = 3
 
+# a web page whose download takes longer than MAX_PAGE_SECONDS, counted from when it is requested, or that is larger
+# than MAX_PAGE_MB is given up, and counts as a page that failed with a temporary error. Through proxies, a page too
+# slow is first asked again through another proxy, which may be the faster one (see PROXY_ATTEMPTS). The request's
+# timeout limits only each wait for more of the page, so a website that sends a page slowly, or without end, would
+# hold the crawl
+MAX_PAGE_SECONDS = 120
+MAX_PAGE_MB = 20
+
 # URL exclusions
 EXCLUDED_URL_EXTENSIONS = ["application", "audio", "video", "image"]
 
